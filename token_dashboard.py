@@ -8,6 +8,7 @@ It parses relevant log files and outputs a formatted table.
 
 import json
 import argparse
+import textwrap
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -211,28 +212,103 @@ def format_output(agg_stats):
     return "\n".join(lines)
 
 
+def load_config(config_path=None):
+    """Load optional config.json. Returns empty dict if missing."""
+    candidates = []
+    if config_path:
+        candidates.append(Path(config_path).expanduser())
+    candidates.append(Path.cwd() / "config.json")
+    candidates.append(Path(__file__).parent / "config.json")
+    for path in candidates:
+        if path.exists():
+            with path.open() as fh:
+                return json.load(fh)
+    return {}
+
+
+def write_json_report(output_dir, member, data):
+    out = Path(output_dir).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    dest = out / f"{member}.json"
+    with dest.open("w") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+    return dest
+
+
+def write_html_report(output_dir, member, data):
+    out = Path(output_dir).expanduser()
+    out.mkdir(parents=True, exist_ok=True)
+    dest = out / f"{member}.html"
+    headers = ["Date", "LOC", "Input Tokens", "Output Tokens", "Cache Read", "Cache Write", "Messages"]
+    totals = {k: 0 for k in ("LOC", "input_tokens", "output_tokens", "cache_read", "cache_write", "messages")}
+    rows = []
+    for day in sorted(data.keys()):
+        s = data[day]
+        for k in totals:
+            totals[k] += s.get(k, 0)
+        rows.append([
+            day,
+            s.get("LOC", 0),
+            s.get("input_tokens", 0),
+            s.get("output_tokens", 0),
+            s.get("cache_read", 0),
+            s.get("cache_write", 0),
+            s.get("messages", 0),
+        ])
+    rows.append(["Total", totals["LOC"], totals["input_tokens"], totals["output_tokens"],
+                 totals["cache_read"], totals["cache_write"], totals["messages"]])
+
+    def td(val, is_date=False):
+        align = "left" if is_date else "right"
+        return f'<td style="padding:6px 12px;text-align:{align}">{val}</td>'
+
+    header_html = "".join(f"<th style='padding:6px 12px;background:#1a1a2e;color:#e0e0e0'>{h}</th>" for h in headers)
+    body_rows = []
+    for i, row in enumerate(rows[:-1]):
+        bg = "#16213e" if i % 2 == 0 else "#0f3460"
+        cells = td(row[0], is_date=True) + "".join(td(f"{v:,}") for v in row[1:])
+        body_rows.append(f'<tr style="background:{bg};color:#e0e0e0">{cells}</tr>')
+    total = rows[-1]
+    total_cells = td(total[0], is_date=True) + "".join(td(f"{v:,}") for v in total[1:])
+    body_rows.append(f'<tr style="background:#533483;color:#fff;font-weight:bold">{total_cells}</tr>')
+
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    html = textwrap.dedent(f"""\
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8">
+          <title>Token Dashboard — {member}</title>
+          <style>body{{font-family:monospace;background:#0a0a0a;margin:2rem}}
+          table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #333}}</style>
+        </head>
+        <body>
+          <h2 style="color:#e0e0e0">Token Dashboard — {member}</h2>
+          <p style="color:#888">Generated {generated}</p>
+          <table>
+            <thead><tr>{header_html}</tr></thead>
+            <tbody>{''.join(body_rows)}</tbody>
+          </table>
+        </body>
+        </html>
+    """)
+    with dest.open("w") as fh:
+        fh.write(html)
+    return dest
+
+
 def build_arg_parser():
     home = Path.home()
     parser = argparse.ArgumentParser(description="Aggregate daily AI coding assistant token usage.")
-    parser.add_argument("--claude-path", default=home / ".claude" / "projects")
-    parser.add_argument("--codex-db", default=home / ".codex" / "logs_2.sqlite")
-    parser.add_argument("--kimi-root", default=home / ".kimi" / "sessions")
-    parser.add_argument(
-        "--kiro-db",
-        default=home
-        / "Library"
-        / "Application Support"
-        / "Kiro"
-        / "User"
-        / "globalStorage"
-        / "kiro.kiroagent"
-        / "dev_data"
-        / "devdata.sqlite",
-    )
-    parser.add_argument(
-        "--antigravity-brain",
-        default=home / ".gemini" / "antigravity" / "brain",
-    )
+    parser.add_argument("--config", help="Path to config.json (default: config.json next to script).")
+    parser.add_argument("--member", help="Member name used for output file names.")
+    parser.add_argument("--output-dir", help="Directory to write <member>.json and <member>.html.")
+    parser.add_argument("--no-html", action="store_true", help="Skip HTML report when --output-dir is set.")
+    parser.add_argument("--claude-path", default=None)
+    parser.add_argument("--codex-db", default=None)
+    parser.add_argument("--kimi-root", default=None)
+    parser.add_argument("--kiro-db", default=None)
+    parser.add_argument("--antigravity-brain", default=None)
     parser.add_argument(
         "--loc-repo",
         action="append",
@@ -253,26 +329,72 @@ def build_arg_parser():
     return parser
 
 
+def _resolve_paths(args, cfg):
+    """Merge CLI args over config, then fall back to default paths."""
+    home = Path.home()
+    log_paths = cfg.get("log_paths", {})
+
+    def pick(cli_val, cfg_key, default):
+        if cli_val is not None:
+            return Path(cli_val).expanduser()
+        raw = log_paths.get(cfg_key)
+        if raw:
+            return Path(raw).expanduser()
+        return Path(default).expanduser()
+
+    return {
+        "claude_path": pick(args.claude_path, "claude_path", home / ".claude" / "projects"),
+        "codex_db": pick(args.codex_db, "codex_db", home / ".codex" / "logs_2.sqlite"),
+        "kimi_root": pick(args.kimi_root, "kimi_root", home / ".kimi" / "sessions"),
+        "kiro_db": pick(
+            args.kiro_db,
+            "kiro_db",
+            home / "Library" / "Application Support" / "Kiro" / "User"
+            / "globalStorage" / "kiro.kiroagent" / "dev_data" / "devdata.sqlite",
+        ),
+        "antigravity_brain": pick(
+            args.antigravity_brain, "antigravity_brain", home / ".gemini" / "antigravity" / "brain"
+        ),
+    }
+
+
 def main(argv=None):
     parser = build_arg_parser()
     args = parser.parse_args(argv)
-    since = cutoff_for_days(args.days)
+
+    cfg = load_config(args.config)
+
+    days = args.days or cfg.get("days")
+    member = args.member or cfg.get("member")
+    output_dir = args.output_dir or cfg.get("output_dir")
+    write_html = not args.no_html and cfg.get("html", True)
+
+    since = cutoff_for_days(days)
+    paths = _resolve_paths(args, cfg)
 
     aggregated = collect_usage(
-        claude_path=Path(args.claude_path).expanduser(),
-        codex_db=Path(args.codex_db).expanduser(),
-        kimi_root=Path(args.kimi_root).expanduser(),
-        kiro_db=Path(args.kiro_db).expanduser(),
-        antigravity_brain=Path(args.antigravity_brain).expanduser(),
+        claude_path=paths["claude_path"],
+        codex_db=paths["codex_db"],
+        kimi_root=paths["kimi_root"],
+        kiro_db=paths["kiro_db"],
+        antigravity_brain=paths["antigravity_brain"],
         include_loc=not args.no_loc,
         loc_repos=[Path(repo).expanduser() for repo in args.loc_repo],
         since=since,
     )
-    aggregated = filter_last_days(aggregated, args.days)
+    aggregated = filter_last_days(aggregated, days)
+
     if args.json:
         print(json.dumps(aggregated, indent=2, sort_keys=True))
     else:
         print(format_output(aggregated))
+
+    if output_dir and member:
+        json_path = write_json_report(output_dir, member, aggregated)
+        print(f"JSON report: {json_path}")
+        if write_html:
+            html_path = write_html_report(output_dir, member, aggregated)
+            print(f"HTML report: {html_path}")
 
 if __name__ == "__main__":
     main()

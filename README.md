@@ -1,50 +1,6 @@
 # Token Usage Dashboard
 
-## Overview
-This project aggregates daily token usage from AI coding assistants:
-- Claude Code
-- Codex
-- Kimi
-- Kiro
-- Antigravity (Gemini)
-
-The goal is to produce a table in the following format:
-```
-Date
-LOC
-Input Tokens
-Output Tokens
-Cache Read
-Cache Write
-Messages
-2026-04-30
-2179
-89450
-47320
-0
-1820
-15
-```
-
-## Current Progress
-- Identified log locations for each service:
-  - Claude Code: `~/.claude/projects/`
-  - Codex: `~/.codex/...` (uses SQLite DB)
-  - Kimi: `~/.kimi/sessions/*/wire.jsonl`
-  - Kiro: `~/Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent/dev_data/devdata.sqlite`
-  - Antigravity: transcript files under `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`
-- Explored the `ccusage` tool, which works for Claude and Codex but not for Kimi/Antigravity.
-- Implemented a custom Python CLI that parses local logs and aggregates daily usage.
-
-## Usage
-
-Run with the default local paths:
-
-```bash
-python3 token_dashboard.py
-```
-
-Output is a tab-separated table:
+A local CLI for aggregating daily AI coding assistant usage into one table:
 
 ```text
 +------------+------+--------------+---------------+------------+-------------+----------+
@@ -52,21 +8,53 @@ Output is a tab-separated table:
 +------------+------+--------------+---------------+------------+-------------+----------+
 | 2026-04-30 | 2179 |        89450 |         47320 |          0 |        1820 |       15 |
 +------------+------+--------------+---------------+------------+-------------+----------+
+| Total      | 2179 |        89450 |         47320 |          0 |        1820 |       15 |
++------------+------+--------------+---------------+------------+-------------+----------+
 ```
 
-JSON output is also available:
+The dashboard reads local logs from Claude Code, Codex, Kimi, Kiro, and Antigravity, then groups token usage by calendar day. It also adds a git-based `LOC` column so token usage can be compared with daily source-code churn.
+
+## Supported Sources
+
+| Source | Default Location |
+| --- | --- |
+| Claude Code | `~/.claude/projects/` |
+| Codex | `~/.codex/logs_2.sqlite` |
+| Kimi | `~/.kimi/sessions/` |
+| Kiro | `~/Library/Application Support/Kiro/User/globalStorage/kiro.kiroagent/dev_data/devdata.sqlite` |
+| Antigravity | `~/.gemini/antigravity/brain/` |
+
+Missing or unreadable sources are skipped, so the command can still produce a partial report if you only use some assistants.
+
+## Quick Start
+
+Install dependencies:
+
+```bash
+python3 -m pip install -r requirements.txt
+```
+
+Run the dashboard with the default local paths:
+
+```bash
+python3 token_dashboard.py
+```
+
+Limit the report to the last 7 calendar days:
+
+```bash
+python3 token_dashboard.py --days 7
+```
+
+Export JSON instead of the formatted table:
 
 ```bash
 python3 token_dashboard.py --json
 ```
 
-Limit the report to the last N calendar days:
+## Options
 
-```bash
-python3 token_dashboard.py --days=7
-```
-
-Default paths can be overridden:
+Override any default log location:
 
 ```bash
 python3 token_dashboard.py \
@@ -77,28 +65,45 @@ python3 token_dashboard.py \
   --antigravity-brain ~/.gemini/antigravity/brain
 ```
 
-The `LOC` column is git-based. The CLI discovers repositories from Claude/Codex
-working-directory metadata, then counts committed source-code churn by day as
-added plus deleted lines. Extra repositories can be included with `--loc-repo`;
-LOC aggregation can be disabled with `--no-loc`.
+Include additional repositories in the `LOC` total:
 
-## Next Steps
-1. Add more real-world fixture cases as log formats evolve.
-2. Add Kiro/Warp parsers if their local logs expose stable token metadata.
-3. Optional: web UI with charts and provider filters.
-
-## Directory Structure (planned)
+```bash
+python3 token_dashboard.py --loc-repo ~/src/project-a --loc-repo ~/src/project-b
 ```
+
+Disable `LOC` aggregation:
+
+```bash
+python3 token_dashboard.py --no-loc
+```
+
+## Columns
+
+| Column | Meaning |
+| --- | --- |
+| `Date` | Calendar day for the aggregated usage row. |
+| `LOC` | Added plus deleted committed source-code lines for that day. Generated files, common binary assets, and non-code files are ignored. |
+| `Input Tokens` | Prompt/input tokens reported by local assistant logs. |
+| `Output Tokens` | Completion/output tokens reported by local assistant logs. |
+| `Cache Read` | Cached input tokens read from provider cache, when available. |
+| `Cache Write` | Input tokens written to provider cache, when available. |
+| `Messages` | Count of assistant turns or usage records included for the day. |
+
+## Development
+
+Run the test suite:
+
+```bash
+python3 -m unittest
+```
+
+Project layout:
+
+```text
 token-dashboard/
-├─ README.md               # This file
-├─ token_dashboard.py      # Main CLI script
-├─ parsers/
-│   ├─ __init__.py
-│   ├─ claude.py
-│   ├─ codex.py
-│   ├─ kimi.py
-│   └─ antigravity.py
-├─ tests/
-│   └─ test_parsers.py
-└─ requirements.txt        # Python dependencies
+├── token_dashboard.py      # CLI entry point and aggregation logic
+├── parsers/                # Source-specific log parsers
+├── tests/                  # Parser, LOC, and formatting tests
+├── requirements.txt
+└── README.md
 ```
