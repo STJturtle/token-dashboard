@@ -99,12 +99,16 @@ def collect_usage(
 
 
 def positive_int(value):
+    return coerce_positive_int(value, "--days")
+
+
+def coerce_positive_int(value, label):
     try:
         parsed = int(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("--days must be a positive integer") from exc
+        raise argparse.ArgumentTypeError(f"{label} must be a positive integer") from exc
     if parsed < 1:
-        raise argparse.ArgumentTypeError("--days must be a positive integer")
+        raise argparse.ArgumentTypeError(f"{label} must be a positive integer")
     return parsed
 
 
@@ -214,9 +218,14 @@ def format_output(agg_stats):
 
 def load_config(config_path=None):
     """Load optional config.json. Returns empty dict if missing."""
-    candidates = []
     if config_path:
-        candidates.append(Path(config_path).expanduser())
+        path = Path(config_path).expanduser()
+        if not path.exists():
+            raise FileNotFoundError(f"Config file not found: {path}")
+        with path.open() as fh:
+            return json.load(fh)
+
+    candidates = []
     candidates.append(Path.cwd() / "config.json")
     candidates.append(Path(__file__).parent / "config.json")
     for path in candidates:
@@ -364,7 +373,9 @@ def main(argv=None):
 
     cfg = load_config(args.config)
 
-    days = args.days or cfg.get("days")
+    days = args.days
+    if days is None and cfg.get("days") is not None:
+        days = coerce_positive_int(cfg.get("days"), "days")
     member = args.member or cfg.get("member")
     output_dir = args.output_dir or cfg.get("output_dir")
     write_html = not args.no_html and cfg.get("html", True)
